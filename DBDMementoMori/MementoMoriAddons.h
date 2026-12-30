@@ -1,16 +1,21 @@
 #pragma once
-#include "Utilities.h"
+#include "AudioEvents.h"
+#include "GameApi.h"
 #include "GameThread.h"
+#include "Log.h"
+#include "Readme.h"
+#include "SoundBanks.h"
+#include "Text.h"
+#include "Utilities.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -24,7 +29,7 @@
 
 
 /*
-	Gives killers new Memento Mori animations while the game runs, no game file is replaced.
+	Gives killers new Memento Mori animations and new sounds while the game runs, no game file is replaced.
 
 	The game picks every animation from a table: each row (e.g. "Kill") is a list of montages, each montage has a list
 	of tags. The montage that shares the most tags with the player wins, the first one if several share the same number.
@@ -33,7 +38,10 @@
 	A killer always has their ID as a tag (e.g. "Chuckles"). A cosmetic has no tag in the game, so the mod makes one:
 	a hook adds it to the killer's tags while the killer wears that cosmetic, and only its montages carry it.
 
-	The user's own config file is read first, then the ones that packs bring along in the folder "MementoMoriAddons".
+	The sounds are the work of two other classes: SoundBanks brings new ones into the game, AudioEvents plays them instead of
+	the game's. This class reads their lines and finds out which killer they are for.
+
+	Every .ini file in the folder "MementoMoriAddons" is read, in alphabetical order.
 
 	There's no list of killers in here. IDs, cosmetics and animation tables all come from the game's own data, so
 	characters that a mod adds work like the game's.
@@ -41,44 +49,18 @@
 class MementoMoriAddons
 {
 private:
-	/* DBD 6.7.2 values, verified against the game executable. */
-	static constexpr DWORD SupportedGameTimestamp = 0x6421DFAC;
-	static constexpr uintptr_t FMemoryReallocRva = 0x528FA20;
-	static constexpr uintptr_t FMemoryFreeRva = 0x5280AC0;
-
 	/* DBDPlayer.GetAnimTags is a virtual function of an interface: the interface's place in the player, its slot in the vtable. */
 	static constexpr size_t AnimTagsInterfaceOffset = 0x0570;
 	static constexpr size_t AnimTagsVtableSlot = 2;
 
-	static constexpr LONG RootSetFlag = 1 << 30;   // EInternalObjectFlags::RootSet, garbage collection skips the object.
+	static constexpr int32_t FirstKillerIndex = 268435456;   /* The CharacterIndex of the killer with the sound bank KLR_01. */
+	static constexpr LONG RootSetFlag = 1 << 30;   /* EInternalObjectFlags::RootSet, garbage collection skips the object. */
 
 	static inline const ULONGLONG updateIntervalMs = 500;
 	static inline const std::wstring survivorTablePath = L"/Game/Characters/Campers/Common/CamperAnimationMappings.CamperAnimationMappings";
 	static inline const std::wstring victorTablePath = L"/Game/Characters/Slashers/Animations/MontageMappings/Slasher022_Twin_AnimMappings.Slasher022_Twin_AnimMappings";
 	static inline const std::string cosmeticTagPrefix = "MementoMori_";
-	static inline const std::vector<std::wstring> mementoMoriRowNames = { L"Kill", L"Kill_Male", L"Kill_Female" };   // The Cenobite has the last two.
-
-	static inline const char* configTemplate =
-		"# MementoMoriAddons.ini\r\n"
-		"# This file maps cosmetics or killers to custom Memento Mori animations.\r\n"
-		"# Lines starting with #, ; or // are comments.\r\n"
-		"#\r\n"
-		"# Each section is a cosmetic ID (TR_Body009) or a killer ID (Chuckles) or a numeric killer ID (268435456).\r\n"
-		"# A killer ID applies to all of that killer's cosmetics.\r\n"
-		"#\r\n"
-		"# killer = the killer's animation\r\n"
-		"# male   = the animation of a male survivor\r\n"
-		"# female = the animation of a female survivor\r\n"
-		"#\r\n"
-		"# An animation that isn't listed stays the game's own. With only one of male and female, both use it.\r\n"
-		"#\r\n"
-		"# [TR_Body009]\r\n"
-		"# killer = /Game/MyMod/AM_MyMori\r\n"
-		"# male   = /Game/MyMod/AM_M_MyMori\r\n"
-		"# female = /Game/MyMod/AM_F_MyMori\r\n"
-		"#\r\n"
-		"# [268435456]\r\n"
-		"# killer = /Game/MyMod/AM_MyMori\r\n";
+	static inline const std::vector<std::wstring> mementoMoriRowNames = { L"Kill", L"Kill_Male", L"Kill_Female" };   /* The Cenobite has the last two. */
 
 	/* Whose animation a line names. Victor is the Twins' brother, he has a table of his own. */
 	enum class Role
@@ -92,27 +74,40 @@ private:
 	/* One line of a section: "male = path", or with a row and a tag "male.HookCamper+AnimTag_BrotherAttached = path". */
 	struct Animation
 	{
-		std::wstring key;                      // As in the config file, for the log.
+		std::wstring key;                      /* As in the config file, for the log. */
 		Role role = Role::Killer;
-		std::wstring rowName;                  // Empty: the Memento Mori.
-		std::wstring extraTagName;             // Empty: for every player.
+		std::wstring rowName;                  /* Empty: the Memento Mori. */
+		std::wstring extraTagName;             /* Empty: for every player. */
 		SDK::FName extraTag;
 		std::wstring path;
+	};
+
+	/* A line "AudioEvent_X = AudioEvent_Y". */
+	struct SoundLine
+	{
+		std::string line;                      /* For the log: "8 of MyPack.ini". */
+		std::string name;
+		std::string newName;
 	};
 
 	/* One section of a config file. */
 	struct Entry
 	{
-		std::string line;                      // For the log: "6", or "6 of MyPack.ini".
-		std::wstring fileName;                 // Empty: the user's own config file.
+		std::string line;                      /* For the log: "6 of MyPack.ini". */
+		std::wstring fileName;
 		std::wstring sectionName;
-		std::wstring ownTagName;               // A tag that the killer's Blueprint gives already, instead of one made by the mod.
+		std::wstring ownTagName;               /* A tag that the killer's Blueprint gives already, instead of one made by the mod. */
 		std::vector<Animation> animations;
+		std::vector<size_t> soundBanks;        /* Their numbers in SoundBanks. */
+		std::vector<SoundLine> soundLines;
+
+		/* The section is the name of one of the game's sound banks. It has no killer. */
+		bool isSoundBank = false;
 
 		/* Known once the game's tables are loaded. */
 		const SDK::FCharacterDescription* killer = nullptr;
 		SDK::UDataTable* killerTable = nullptr;
-		std::string killerId;                  // As in the character table, e.g. "Chuckles".
+		std::string killerId;                  /* As in the character table, e.g. "Chuckles". */
 		SDK::FName killerTag;
 
 		bool isCosmetic = false;
@@ -127,50 +122,35 @@ private:
 	{
 		SDK::FName animationPath;
 		std::vector<SDK::FName> tags;
-		bool isGameAnimation = false;          // The game's own choice, for players who keep it.
+		bool isGameAnimation = false;          /* The game's own choice, for players who keep it. */
 	};
 
-	/* The engine's TArray. The SDK's one can't grow and keeps its fields private. */
 	template <typename T>
-	struct RawArray
-	{
-		T* data = nullptr;
-		int32_t count = 0;
-		int32_t capacity = 0;
-	};
+	using RawArray = GameApi::RawArray<T>;
 
-	using ReallocMemory_t = void*(__fastcall*)(void* memory, size_t size, uint32_t alignment);
-	using FreeMemory_t = void(__fastcall*)(void* memory);
 	using GetAnimTags_t = void(__fastcall*)(void* animTagsInterface, RawArray<SDK::FName>* outTags);
 
-	static inline std::filesystem::path configFilePath;
 	static inline std::vector<Entry> entries;
-	static inline std::vector<SDK::FName> killerTags;   // Of every killer in the game's character tables.
+	static inline std::vector<SDK::FName> killerTags;   /* Of every killer in the game's character tables. */
 	static inline GetAnimTags_t originalGetAnimTags = nullptr;
 	static inline bool isApplied = false;
 	static inline bool isTagHookEnabled = false;
 	static inline bool isReadingCosmetics = false;
 	static inline bool hasLoggedWaitingForTables = false;
 
-	static std::string WideToUtf8(const std::wstring& value);
-	static std::wstring Utf8ToWide(const std::string& value);
-	static std::wstring ToLower(std::wstring value);
-	static std::wstring Trim(const std::wstring& value);
-
-	static bool IsSupportedGameVersion();
-	static bool FindContentPath(HMODULE module, std::filesystem::path& outContentPath);
-	static bool EnsureConfigFileExists(const std::filesystem::path& configPath, bool& outCreated);
 	static bool ReadConfigFile(const std::filesystem::path& configPath, std::string& outContent);
-	static void ReadPackConfigFiles(const std::filesystem::path& folderPath);
+	static void ReadConfigFiles(const std::filesystem::path& folderPath);
+	static void ReadOldConfigFile(const std::filesystem::path& configPath);
 	static void ParseConfigFile(const std::string& content, const std::wstring& fileName);
 	static bool ParseSection(const std::wstring& line, const std::string& lineName, Entry& outEntry);
 	static void ParseLine(const std::wstring& line, const std::string& lineName, Entry& entry);
+	static void ParseAnimationLine(Animation& animation, const std::wstring& value, const std::string& lineName, Entry& entry);
+	static void ParseSoundLine(const std::wstring& key, const std::wstring& value, const std::string& lineName, Entry& entry);
+	static bool IsAudioEventName(const std::string& value);
 	static bool ParseKey(const std::wstring& key, Animation& outAnimation);
 	static bool NormalizeAnimationPath(const std::wstring& value, std::wstring& outPath);
 	static void RemoveEmptyEntries();
 
-	static void* ReallocMemory(void* memory, size_t size);
-	static void FreeMemory(void* memory);
 	static SDK::FName MakeName(const std::wstring& value);
 	static SDK::UObject* LoadObject(const std::wstring& objectPath);
 	static void KeepLoaded(SDK::UObject* object);
@@ -208,10 +188,17 @@ private:
 	static bool ApplyAnimations(const Entry& entry, SDK::UDataTable* table, Role role);
 	static void ApplyEntry(Entry& entry);
 
+	static void FindSoundBankSections();
+	static std::wstring GetSoundBankName(const Entry& entry);
+	static void ResolveSoundBanks(const Entry& entry);
+	static std::string FindProblem(const Entry& entry, const SoundLine& soundLine);
+	static void ResolveSoundLines(const Entry& entry);
+
 	static bool HasAppliedCosmetic();
 	static bool InstallTagHook();
 	static void __fastcall HookGetAnimTags(void* animTagsInterface, RawArray<SDK::FName>* outTags);
 	static void AddCosmeticTags(SDK::AActor* player, RawArray<SDK::FName>* tags);
+	static void ReadConfig(HMODULE module);
 	static void Update();
 
 

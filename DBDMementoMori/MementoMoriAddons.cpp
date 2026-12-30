@@ -5,125 +5,19 @@
 
 
 
-std::string MementoMoriAddons::WideToUtf8(const std::wstring& value)
-{
-	if (value.empty())
-		return std::string();
-
-	const int length = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-	std::string result(static_cast<size_t>(length), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), length, nullptr, nullptr);
-
-	return result;
-}
-
-std::wstring MementoMoriAddons::Utf8ToWide(const std::string& value)
-{
-	if (value.empty())
-		return std::wstring();
-
-	const int length = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
-	std::wstring result(static_cast<size_t>(length), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), length);
-
-	return result;
-}
-
-std::wstring MementoMoriAddons::ToLower(std::wstring value)
-{
-	for (wchar_t& character : value)
-		character = static_cast<wchar_t>(std::towlower(character));
-
-	return value;
-}
-
-std::wstring MementoMoriAddons::Trim(const std::wstring& value)
-{
-	const size_t start = value.find_first_not_of(L" \t\r");
-	if (start == std::wstring::npos)
-		return std::wstring();
-
-	return value.substr(start, value.find_last_not_of(L" \t\r") - start + 1);
-}
-
-
-
-
-/* The mod calls the game's functions by address, in another version of the game something else is there. */
-bool MementoMoriAddons::IsSupportedGameVersion()
-{
-	const uint8_t* moduleBase = reinterpret_cast<const uint8_t*>(GetModuleHandle(nullptr));
-	const IMAGE_DOS_HEADER* dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(moduleBase);
-	const IMAGE_NT_HEADERS* ntHeaders = reinterpret_cast<const IMAGE_NT_HEADERS*>(moduleBase + dosHeader->e_lfanew);
-
-	return ntHeaders->FileHeader.TimeDateStamp == SupportedGameTimestamp;
-}
-
-/* The mod is in DeadByDaylight\Binaries\ASI Mods and the game in DeadByDaylight\Binaries\Win64: both are two folders below DeadByDaylight. */
-bool MementoMoriAddons::FindContentPath(HMODULE module, std::filesystem::path& outContentPath)
-{
-	const HMODULE fileModules[] = { module, nullptr };
-	for (HMODULE fileModule : fileModules)
-	{
-		std::vector<wchar_t> fileName(32768);
-		const DWORD length = GetModuleFileNameW(fileModule, fileName.data(), static_cast<DWORD>(fileName.size()));
-		if (length == 0 || length >= fileName.size())
-			continue;
-
-		const std::filesystem::path filePath(std::wstring(fileName.data(), length));
-		const std::filesystem::path contentPath = filePath.parent_path().parent_path().parent_path() / L"Content";
-
-		std::error_code errorCode;
-		if (std::filesystem::is_directory(contentPath, errorCode))
-		{
-			outContentPath = contentPath;
-			return true;
-		}
-	}
-
-	return false;
-}
-
-bool MementoMoriAddons::EnsureConfigFileExists(const std::filesystem::path& configPath, bool& outCreated)
-{
-	outCreated = false;
-
-	std::error_code errorCode;
-	if (std::filesystem::exists(configPath, errorCode))
-		return true;
-
-	std::ofstream file(configPath, std::ios::binary);
-	if (file.is_open() == false)
-	{
-		printf("[DBDMementoMori] Couldn't create config file \"%s\"\n", WideToUtf8(configPath.wstring()).c_str());
-		return false;
-	}
-
-	file << configTemplate;
-	file.close();
-	if (file.fail())
-	{
-		printf("[DBDMementoMori] Couldn't write the default config file \"%s\"\n", WideToUtf8(configPath.wstring()).c_str());
-		return false;
-	}
-
-	outCreated = true;
-	return true;
-}
-
 bool MementoMoriAddons::ReadConfigFile(const std::filesystem::path& configPath, std::string& outContent)
 {
 	std::ifstream file(configPath, std::ios::binary);
 	if (file.is_open() == false)
 	{
-		printf("[DBDMementoMori] Couldn't open config file \"%s\"\n", WideToUtf8(configPath.wstring()).c_str());
+		Log::Write("Couldn't open config file \"%s\"", Text::WideToUtf8(configPath.wstring()).c_str());
 		return false;
 	}
 
 	outContent.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 	if (file.bad())
 	{
-		printf("[DBDMementoMori] Couldn't read config file \"%s\"\n", WideToUtf8(configPath.wstring()).c_str());
+		Log::Write("Couldn't read config file \"%s\"", Text::WideToUtf8(configPath.wstring()).c_str());
 		return false;
 	}
 
@@ -131,18 +25,26 @@ bool MementoMoriAddons::ReadConfigFile(const std::filesystem::path& configPath, 
 	if (outContent.compare(0, 3, "\xEF\xBB\xBF") == 0)
 		outContent.erase(0, 3);
 
+	/* Or as UTF-16, which reads as text with zero bytes in it. */
+	if (outContent.find('\0') != std::string::npos || (outContent.empty() == false &&
+		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, outContent.data(), static_cast<int>(outContent.size()), nullptr, 0) == 0))
+	{
+		Log::Write("Config file \"%s\" isn't UTF-8 text, save it as UTF-8", Text::WideToUtf8(configPath.filename().wstring()).c_str());
+		return false;
+	}
+
 	return true;
 }
 
-/* A pack brings its own file, so it never has to touch the user's. */
-void MementoMoriAddons::ReadPackConfigFiles(const std::filesystem::path& folderPath)
+/* Every .ini file in the folder is read, whatever its name. So each mod brings its own. */
+void MementoMoriAddons::ReadConfigFiles(const std::filesystem::path& folderPath)
 {
 	std::vector<std::filesystem::path> filePaths;
 
 	std::error_code errorCode;
 	for (const std::filesystem::directory_entry& file : std::filesystem::directory_iterator(folderPath, errorCode))
 	{
-		if (ToLower(file.path().extension().wstring()) == L".ini")
+		if (file.is_regular_file(errorCode) && Text::ToLower(file.path().extension().wstring()) == L".ini")
 			filePaths.push_back(file.path());
 	}
 
@@ -153,9 +55,24 @@ void MementoMoriAddons::ReadPackConfigFiles(const std::filesystem::path& folderP
 		if (ReadConfigFile(filePath, content) == false)
 			continue;
 
-		printf("[DBDMementoMori] Reading \"%s\" of a pack\n", WideToUtf8(filePath.filename().wstring()).c_str());
+		Log::Write("Reading \"%s\"", Text::WideToUtf8(filePath.filename().wstring()).c_str());
 		ParseConfigFile(content, filePath.filename().wstring());
 	}
+}
+
+/* The place of the first version. Who has written lines in there keeps them. */
+void MementoMoriAddons::ReadOldConfigFile(const std::filesystem::path& configPath)
+{
+	std::error_code errorCode;
+	std::string content;
+	if (std::filesystem::is_regular_file(configPath, errorCode) == false || ReadConfigFile(configPath, content) == false)
+		return;
+
+	const size_t entryCount = entries.size();
+	const std::wstring fileName = configPath.filename().wstring();
+	ParseConfigFile(content, fileName);
+	if (entries.size() != entryCount)
+		Log::Write("\"%s\" is in the folder Content. It works there, but its place is the folder Content\\MementoMoriAddons now", Text::WideToUtf8(fileName).c_str());
 }
 
 void MementoMoriAddons::ParseConfigFile(const std::string& content, const std::wstring& fileName)
@@ -171,9 +88,9 @@ void MementoMoriAddons::ParseConfigFile(const std::string& content, const std::w
 	while (std::getline(stream, rawLine))
 	{
 		lineNumber++;
-		const std::string lineName = std::to_string(lineNumber) + (fileName.empty() ? std::string() : " of " + WideToUtf8(fileName));
+		const std::string lineName = std::to_string(lineNumber) + " of " + Text::WideToUtf8(fileName);
 
-		const std::wstring line = Trim(Utf8ToWide(rawLine));
+		const std::wstring line = Text::Trim(Text::Utf8ToWide(rawLine));
 		if (line.empty() || line[0] == L'#' || line[0] == L';' || line.compare(0, 2, L"//") == 0)
 			continue;
 
@@ -182,7 +99,7 @@ void MementoMoriAddons::ParseConfigFile(const std::string& content, const std::w
 			if (isInsideEntry)
 				ParseLine(line, lineName, entries.back());
 			else if (isInsideIgnoredSection == false)
-				printf("[DBDMementoMori] Line %s: ignoring \"%s\", it isn't below a [section]\n", lineName.c_str(), WideToUtf8(line).c_str());
+				Log::Write("Line %s: ignoring \"%s\", it isn't below a [section]", lineName.c_str(), Text::WideToUtf8(line).c_str());
 
 			continue;
 		}
@@ -202,10 +119,10 @@ void MementoMoriAddons::ParseConfigFile(const std::string& content, const std::w
 
 bool MementoMoriAddons::ParseSection(const std::wstring& line, const std::string& lineName, Entry& outEntry)
 {
-	const std::wstring name = line.back() == L']' ? Trim(line.substr(1, line.size() - 2)) : std::wstring();
+	const std::wstring name = line.back() == L']' ? Text::Trim(line.substr(1, line.size() - 2)) : std::wstring();
 	if (name.empty())
 	{
-		printf("[DBDMementoMori] Line %s: ignoring \"%s\", a section looks like [TR_Body009]\n", lineName.c_str(), WideToUtf8(line).c_str());
+		Log::Write("Line %s: ignoring \"%s\", a section looks like [TR_Body009]", lineName.c_str(), Text::WideToUtf8(line).c_str());
 		return false;
 	}
 
@@ -217,38 +134,91 @@ bool MementoMoriAddons::ParseSection(const std::wstring& line, const std::string
 void MementoMoriAddons::ParseLine(const std::wstring& line, const std::string& lineName, Entry& entry)
 {
 	const size_t separator = line.find(L'=');
-	const std::wstring key = Trim(line.substr(0, separator));
-	const std::wstring value = separator == std::wstring::npos ? std::wstring() : Trim(line.substr(separator + 1));
-
-	if (ToLower(key) == L"tag" && value.empty() == false)
-	{
-		entry.ownTagName = value;
-		return;
-	}
+	const std::wstring key = Text::Trim(line.substr(0, separator));
+	const std::wstring value = separator == std::wstring::npos ? std::wstring() : Text::Trim(line.substr(separator + 1));
+	const std::wstring lowerKey = Text::ToLower(key);
 
 	Animation animation;
-	if (separator == std::wstring::npos || ParseKey(key, animation) == false)
+	const bool isSoundLine = Text::HasPrefix(key, L"audioevent");
+	const bool isKnown = isSoundLine || lowerKey == L"tag" || lowerKey == L"soundbank" || ParseKey(key, animation);
+	if (separator == std::wstring::npos || isKnown == false)
 	{
-		printf("[DBDMementoMori] Line %s: ignoring \"%s\", expected \"killer =\", \"male =\" or \"female =\"\n", lineName.c_str(), WideToUtf8(line).c_str());
+		Log::Write("Line %s: ignoring \"%s\", expected \"killer =\", \"male =\", \"female =\", \"victor =\", \"soundbank =\" or \"AudioEvent_... =\"", lineName.c_str(), Text::WideToUtf8(line).c_str());
 		return;
 	}
 
+	if (value.empty())
+	{
+		Log::Write("Line %s: ignoring \"%s\", there is nothing after the \"=\"", lineName.c_str(), Text::WideToUtf8(line).c_str());
+		return;
+	}
+
+	size_t soundBankIndex = 0;
+	if (isSoundLine)
+		ParseSoundLine(key, value, lineName, entry);
+	else if (lowerKey == L"tag")
+		entry.ownTagName = value;
+	else if (lowerKey != L"soundbank")
+		ParseAnimationLine(animation, value, lineName, entry);
+	else if (SoundBanks::Add(value, lineName, entry.sectionName, soundBankIndex))
+		entry.soundBanks.push_back(soundBankIndex);
+}
+
+void MementoMoriAddons::ParseAnimationLine(Animation& animation, const std::wstring& value, const std::string& lineName, Entry& entry)
+{
 	for (const Animation& otherAnimation : entry.animations)
 	{
-		if (ToLower(otherAnimation.key) == ToLower(key))
+		if (Text::ToLower(otherAnimation.key) == Text::ToLower(animation.key))
 		{
-			printf("[DBDMementoMori] Line %s: ignoring duplicate \"%s\" of [%s]\n", lineName.c_str(), WideToUtf8(key).c_str(), WideToUtf8(entry.sectionName).c_str());
+			Log::Write("Line %s: ignoring duplicate \"%s\" of [%s]", lineName.c_str(), Text::WideToUtf8(animation.key).c_str(), Text::WideToUtf8(entry.sectionName).c_str());
 			return;
 		}
 	}
 
 	if (NormalizeAnimationPath(value, animation.path) == false)
 	{
-		printf("[DBDMementoMori] Line %s: ignoring \"%s\", a path looks like /Game/MyMod/AM_MyMori\n", lineName.c_str(), WideToUtf8(value).c_str());
+		Log::Write("Line %s: ignoring \"%s\", a path looks like /Game/MyMod/AM_MyMori", lineName.c_str(), Text::WideToUtf8(value).c_str());
 		return;
 	}
 
 	entry.animations.push_back(std::move(animation));
+}
+
+void MementoMoriAddons::ParseSoundLine(const std::wstring& key, const std::wstring& value, const std::string& lineName, Entry& entry)
+{
+	const std::string name = Text::WideToUtf8(key);
+	const std::string newName = Text::WideToUtf8(Text::Unquote(value));
+	for (const std::string& eventName : { name, newName })
+	{
+		if (IsAudioEventName(eventName))
+			continue;
+
+		Log::Write("Line %s: ignoring \"%s\", %s", lineName.c_str(), eventName.c_str(), eventName.find_first_of("/\\") != std::string::npos ?
+			"write only the name of the audio event, not a path" : "the name of an audio event has only letters, numbers and \"_\"");
+		return;
+	}
+
+	if (AudioEvents::GetId(name) == AudioEvents::GetId(newName))
+	{
+		Log::Write("Line %s: ignoring \"%s\", both sides are the same audio event", lineName.c_str(), name.c_str());
+		return;
+	}
+
+	for (const SoundLine& otherLine : entry.soundLines)
+	{
+		if (AudioEvents::GetId(otherLine.name) == AudioEvents::GetId(name))
+		{
+			Log::Write("Line %s: ignoring duplicate \"%s\" of [%s]", lineName.c_str(), name.c_str(), Text::WideToUtf8(entry.sectionName).c_str());
+			return;
+		}
+	}
+
+	entry.soundLines.push_back({ lineName, name, newName });
+}
+
+bool MementoMoriAddons::IsAudioEventName(const std::string& value)
+{
+	return value.empty() == false && value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos;
 }
 
 /* "male", "male.HookCamper", "male+AnimTag_BrotherAttached" or "male.HookCamper+AnimTag_BrotherAttached". */
@@ -256,7 +226,7 @@ bool MementoMoriAddons::ParseKey(const std::wstring& key, Animation& outAnimatio
 {
 	const size_t tagStart = key.find(L'+');
 	const size_t rowStart = key.substr(0, tagStart).find(L'.');
-	const std::wstring roleName = ToLower(Trim(key.substr(0, (std::min)(rowStart, tagStart))));
+	const std::wstring roleName = Text::ToLower(Text::Trim(key.substr(0, (std::min)(rowStart, tagStart))));
 
 	if (roleName == L"killer")
 		outAnimation.role = Role::Killer;
@@ -270,13 +240,18 @@ bool MementoMoriAddons::ParseKey(const std::wstring& key, Animation& outAnimatio
 		return false;
 
 	if (tagStart != std::wstring::npos)
-		outAnimation.extraTagName = Trim(key.substr(tagStart + 1));
+		outAnimation.extraTagName = Text::Trim(key.substr(tagStart + 1));
 
 	if (rowStart != std::wstring::npos)
-		outAnimation.rowName = Trim(key.substr(rowStart + 1, tagStart == std::wstring::npos ? tagStart : tagStart - rowStart - 1));
+		outAnimation.rowName = Text::Trim(key.substr(rowStart + 1, tagStart == std::wstring::npos ? tagStart : tagStart - rowStart - 1));
+
+	/* A tag name never has a dot or a plus: "male+Tag.Row" is a mistake, not a tag. */
+	const bool hasValidTag = tagStart == std::wstring::npos ||
+		(outAnimation.extraTagName.empty() == false && outAnimation.extraTagName.find_first_of(L".+") == std::wstring::npos);
+	const bool hasValidRow = rowStart == std::wstring::npos || outAnimation.rowName.empty() == false;
 
 	outAnimation.key = key;
-	return (tagStart == std::wstring::npos || outAnimation.extraTagName.empty() == false) && (rowStart == std::wstring::npos || outAnimation.rowName.empty() == false);
+	return hasValidTag && hasValidRow;
 }
 
 /* Accepts /Game/X/Y, /Game/X/Y.Y and FModel's DeadByDaylight/Content/X/Y.uasset, the result is always /Game/X/Y.Y. */
@@ -291,14 +266,14 @@ bool MementoMoriAddons::NormalizeAnimationPath(const std::wstring& value, std::w
 
 	const std::wstring fModelPrefix = L"deadbydaylight/content/";
 	const size_t prefixStart = path.empty() == false && path[0] == L'/' ? 1 : 0;
-	if (ToLower(path).compare(prefixStart, fModelPrefix.size(), fModelPrefix) == 0)
+	if (Text::ToLower(path).compare(prefixStart, fModelPrefix.size(), fModelPrefix) == 0)
 		path = L"/Game/" + path.substr(prefixStart + fModelPrefix.size());
 
 	const std::wstring extension = L".uasset";
-	if (path.size() > extension.size() && ToLower(path.substr(path.size() - extension.size())) == extension)
+	if (path.size() > extension.size() && Text::ToLower(path.substr(path.size() - extension.size())) == extension)
 		path.resize(path.size() - extension.size());
 
-	if (ToLower(path).compare(0, 6, L"/game/") != 0)
+	if (Text::ToLower(path).compare(0, 6, L"/game/") != 0)
 		return false;
 
 	const std::wstring assetName = path.substr(path.find_last_of(L'/') + 1);
@@ -314,13 +289,13 @@ void MementoMoriAddons::RemoveEmptyEntries()
 	std::vector<Entry> usedEntries;
 	for (Entry& entry : entries)
 	{
-		if (entry.animations.empty())
+		if (entry.animations.empty() && entry.soundBanks.empty() && entry.soundLines.empty())
 		{
-			printf("[DBDMementoMori] Line %s: ignoring [%s], it has no animations\n", entry.line.c_str(), WideToUtf8(entry.sectionName).c_str());
+			Log::Write("Line %s: ignoring [%s], it has no lines to use", entry.line.c_str(), Text::WideToUtf8(entry.sectionName).c_str());
 			continue;
 		}
 
-		printf("[DBDMementoMori] Line %s: section [%s]\n", entry.line.c_str(), WideToUtf8(entry.sectionName).c_str());
+		Log::Write("Line %s: section [%s]", entry.line.c_str(), Text::WideToUtf8(entry.sectionName).c_str());
 		usedEntries.push_back(std::move(entry));
 	}
 
@@ -329,19 +304,6 @@ void MementoMoriAddons::RemoveEmptyEntries()
 
 
 
-
-/* The game frees and grows its arrays with its own allocator, so memory that ends up in one has to come from there too. */
-void* MementoMoriAddons::ReallocMemory(void* memory, size_t size)
-{
-	const uintptr_t moduleBase = reinterpret_cast<uintptr_t>(GetModuleHandle(nullptr));
-	return reinterpret_cast<ReallocMemory_t>(moduleBase + FMemoryReallocRva)(memory, size, 0);
-}
-
-void MementoMoriAddons::FreeMemory(void* memory)
-{
-	const uintptr_t moduleBase = reinterpret_cast<uintptr_t>(GetModuleHandle(nullptr));
-	reinterpret_cast<FreeMemory_t>(moduleBase + FMemoryFreeRva)(memory);
-}
 
 SDK::FName MementoMoriAddons::MakeName(const std::wstring& value)
 {
@@ -449,7 +411,7 @@ void MementoMoriAddons::FindKillerTags(const std::vector<SDK::UDataTable*>& char
 			if (character->Role != SDK::EPlayerRole::VE_Slasher)
 				continue;
 
-			const SDK::FName killerTag = MakeName(Utf8ToWide(character->CharacterId.ToString()));
+			const SDK::FName killerTag = MakeName(Text::Utf8ToWide(character->CharacterId.ToString()));
 			if (killerTag.IsNone() == false && HasTag(killerTags, killerTag) == false)
 				killerTags.push_back(killerTag);
 		}
@@ -475,7 +437,7 @@ bool MementoMoriAddons::IsNumber(const std::string& value)
 /* Finds the killer of a section: by number, by ID, or by one of their cosmetics. */
 bool MementoMoriAddons::ResolveSection(const std::vector<SDK::UDataTable*>& characterTables, const std::vector<SDK::UDataTable*>& cosmeticTables, Entry& entry)
 {
-	const std::string sectionName = WideToUtf8(entry.sectionName);
+	const std::string sectionName = Text::WideToUtf8(entry.sectionName);
 
 	entry.killer = FindKiller(characterTables, sectionName);
 	if (entry.killer == nullptr && IsNumber(sectionName))
@@ -488,23 +450,23 @@ bool MementoMoriAddons::ResolveSection(const std::vector<SDK::UDataTable*>& char
 		const SDK::FCustomizationItemData* cosmetic = FindCosmetic(cosmeticTables, entry.cosmeticName);
 		if (cosmetic == nullptr)
 		{
-			printf("[DBDMementoMori] Line %s: ignoring [%s], the game has no killer or cosmetic with this ID, is it spelled right?\n", entry.line.c_str(), sectionName.c_str());
+			Log::Write("Line %s: ignoring [%s], the game has no killer or cosmetic with this ID, is it spelled right?", entry.line.c_str(), sectionName.c_str());
 			return false;
 		}
 
 		entry.killer = FindKiller(characterTables, cosmetic->AssociatedCharacter);
 		if (entry.killer == nullptr)
 		{
-			printf("[DBDMementoMori] Line %s: ignoring [%s], it isn't a killer's cosmetic (character ID %d)\n", entry.line.c_str(), sectionName.c_str(), cosmetic->AssociatedCharacter);
+			Log::Write("Line %s: ignoring [%s], it isn't a killer's cosmetic (character ID %d)", entry.line.c_str(), sectionName.c_str(), cosmetic->AssociatedCharacter);
 			return false;
 		}
 
 		entry.isCosmetic = true;
-		entry.cosmeticTag = MakeName(entry.ownTagName.empty() ? Utf8ToWide(cosmeticTagPrefix) + entry.sectionName : entry.ownTagName);
+		entry.cosmeticTag = MakeName(entry.ownTagName.empty() ? Text::Utf8ToWide(cosmeticTagPrefix) + entry.sectionName : entry.ownTagName);
 	}
 
 	entry.killerId = entry.killer->CharacterId.ToString();
-	entry.killerTag = MakeName(Utf8ToWide(entry.killerId));
+	entry.killerTag = MakeName(Text::Utf8ToWide(entry.killerId));
 
 	/*
 		[Chuckles] and [268435456] are the same killer. The entries above this one are resolved already.
@@ -517,12 +479,12 @@ bool MementoMoriAddons::ResolveSection(const std::vector<SDK::UDataTable*>& char
 
 		if (otherEntry.fileName == entry.fileName && otherEntry.killer == entry.killer && otherEntry.isCosmetic == entry.isCosmetic && otherEntry.cosmeticName == entry.cosmeticName)
 		{
-			printf("[DBDMementoMori] Line %s: ignoring [%s], line %s is the same\n", entry.line.c_str(), sectionName.c_str(), otherEntry.line.c_str());
+			Log::Write("Line %s: ignoring [%s] and its lines, the section is already in this file. Write its lines below line %s", entry.line.c_str(), sectionName.c_str(), otherEntry.line.c_str());
 			return false;
 		}
 	}
 
-	printf("[DBDMementoMori] Line %s: [%s] is %s \"%s\" (%d)\n", entry.line.c_str(), sectionName.c_str(), entry.isCosmetic ? "a cosmetic of" : "killer",
+	Log::Write("Line %s: [%s] is %s \"%s\" (%d)", entry.line.c_str(), sectionName.c_str(), entry.isCosmetic ? "a cosmetic of" : "killer",
 		entry.killerId.c_str(), entry.killer->CharacterIndex);
 	return true;
 }
@@ -533,7 +495,7 @@ bool MementoMoriAddons::ResolveKillerTable(Entry& entry)
 	SDK::UClass* killerClass = SDK::UKismetSystemLibrary::LoadClassAsset_Blocking(entry.killer->GamePawn);
 	if (killerClass == nullptr || killerClass->ClassDefaultObject == nullptr || killerClass->ClassDefaultObject->IsA(SDK::ADBDPlayer::StaticClass()) == false)
 	{
-		printf("[DBDMementoMori] Line %s: couldn't load the Blueprint of killer \"%s\"\n", entry.line.c_str(), entry.killerId.c_str());
+		Log::Write("Line %s: couldn't load the Blueprint of killer \"%s\"", entry.line.c_str(), entry.killerId.c_str());
 		return false;
 	}
 
@@ -541,14 +503,14 @@ bool MementoMoriAddons::ResolveKillerTable(Entry& entry)
 
 	/* The game gives a killer the tag of the character that the Blueprint names, a copied Blueprint may still name the old one. */
 	if (killerDefaults->_characterIndex != entry.killer->CharacterIndex)
-		printf("[DBDMementoMori] Line %s: the Blueprint of killer \"%s\" has \"_characterIndex\" %d instead of %d, the game won't pick this Memento Mori\n", entry.line.c_str(),
+		Log::Write("Line %s: the Blueprint of killer \"%s\" has \"_characterIndex\" %d instead of %d, the game won't pick this Memento Mori", entry.line.c_str(),
 			entry.killerId.c_str(), killerDefaults->_characterIndex, entry.killer->CharacterIndex);
 
 	const SDK::UMontagePlayer* montagePlayer = killerDefaults->_montagePlayer;
 	entry.killerTable = montagePlayer != nullptr ? montagePlayer->_playerSpecificMappingsTable : nullptr;
 	if (entry.killerTable == nullptr)
 	{
-		printf("[DBDMementoMori] Line %s: the Blueprint of killer \"%s\" has no animation table\n", entry.line.c_str(), entry.killerId.c_str());
+		Log::Write("Line %s: the Blueprint of killer \"%s\" has no animation table", entry.line.c_str(), entry.killerId.c_str());
 		return false;
 	}
 
@@ -572,7 +534,7 @@ void MementoMoriAddons::ResolveAnimations(Entry& entry)
 			continue;
 		}
 
-		printf("[DBDMementoMori] Line %s: ignoring the %s animation \"%s\", %s\n", entry.line.c_str(), WideToUtf8(animation.key).c_str(), WideToUtf8(animation.path).c_str(),
+		Log::Write("Line %s: ignoring the \"%s\" animation \"%s\", %s", entry.line.c_str(), Text::WideToUtf8(animation.key).c_str(), Text::WideToUtf8(animation.path).c_str(),
 			object == nullptr ? "the game has no such file" : "it isn't an Animation Montage");
 	}
 
@@ -582,12 +544,12 @@ void MementoMoriAddons::ResolveAnimations(Entry& entry)
 /* The path for a player with these tags. An animation with an extra tag is only for players who have it, and goes before the one for everybody. */
 std::wstring MementoMoriAddons::FindAnimation(const Entry& entry, Role role, const std::wstring& rowName, const std::vector<SDK::FName>& tags)
 {
-	const std::wstring lowerRowName = ToLower(rowName);
+	const std::wstring lowerRowName = Text::ToLower(rowName);
 
 	std::wstring path;
 	for (const Animation& animation : entry.animations)
 	{
-		if (animation.role != role || ToLower(animation.rowName) != lowerRowName)
+		if (animation.role != role || Text::ToLower(animation.rowName) != lowerRowName)
 			continue;
 
 		if (animation.extraTagName.empty())
@@ -605,7 +567,7 @@ std::string MementoMoriAddons::DescribeAnimation(const Entry& entry, Role role)
 	if (path.empty() && role != Role::Killer)
 		path = FindAnimation(entry, role == Role::Male ? Role::Female : Role::Male, std::wstring(), {});
 
-	return path.empty() ? "the game's own" : WideToUtf8(path);
+	return path.empty() ? "the game's own" : Text::WideToUtf8(path);
 }
 
 
@@ -693,7 +655,7 @@ std::vector<std::vector<SDK::FName>> MementoMoriAddons::CreateTagSets(const Entr
 	for (const Animation& animation : entry.animations)
 	{
 		const Role tableRole = animation.role == Role::Female ? Role::Male : animation.role;
-		if (tableRole == role && animation.extraTagName.empty() == false && ToLower(animation.rowName) == ToLower(rowName))
+		if (tableRole == role && animation.extraTagName.empty() == false && Text::ToLower(animation.rowName) == Text::ToLower(rowName))
 			AddTagSet(entry.killerTag, role, { animation.extraTag }, tagSets);
 	}
 
@@ -839,7 +801,7 @@ bool MementoMoriAddons::FillMapping(const Mapping& mapping, SDK::FAnimationMappi
 	RawArray<SDK::FName> tags;
 	if (mapping.tags.empty() == false)
 	{
-		tags.data = static_cast<SDK::FName*>(ReallocMemory(nullptr, mapping.tags.size() * sizeof(SDK::FName)));
+		tags.data = static_cast<SDK::FName*>(GameApi::ReallocMemory(nullptr, mapping.tags.size() * sizeof(SDK::FName)));
 		if (tags.data == nullptr)
 			return false;
 
@@ -869,7 +831,7 @@ bool MementoMoriAddons::InsertMappings(RawArray<SDK::FAnimationMapping>& rowMapp
 		return false;
 
 	const size_t totalCount = mappings.size() + static_cast<size_t>(rowMappings.count);
-	SDK::FAnimationMapping* newData = static_cast<SDK::FAnimationMapping*>(ReallocMemory(nullptr, totalCount * sizeof(SDK::FAnimationMapping)));
+	SDK::FAnimationMapping* newData = static_cast<SDK::FAnimationMapping*>(GameApi::ReallocMemory(nullptr, totalCount * sizeof(SDK::FAnimationMapping)));
 	if (newData == nullptr)
 		return false;
 
@@ -911,7 +873,7 @@ bool MementoMoriAddons::ApplyRow(const Entry& entry, SDK::UDataTable* table, Rol
 	if (row == nullptr)
 	{
 		if (rowName.empty() == false)
-			printf("[DBDMementoMori] Line %s: table \"%s\" has no row \"%s\"\n", entry.line.c_str(), table->GetName().c_str(), WideToUtf8(tableRowName).c_str());
+			Log::Write("Line %s: table \"%s\" has no row \"%s\"", entry.line.c_str(), table->GetName().c_str(), Text::WideToUtf8(tableRowName).c_str());
 
 		return false;
 	}
@@ -924,7 +886,7 @@ bool MementoMoriAddons::ApplyRow(const Entry& entry, SDK::UDataTable* table, Rol
 	if (InsertMappings(rowMappings, mappings))
 		return true;
 
-	printf("[DBDMementoMori] Line %s: couldn't change row \"%s\" of table \"%s\"\n", entry.line.c_str(), WideToUtf8(tableRowName).c_str(), table->GetName().c_str());
+	Log::Write("Line %s: couldn't change row \"%s\" of table \"%s\"", entry.line.c_str(), Text::WideToUtf8(tableRowName).c_str(), table->GetName().c_str());
 	return false;
 }
 
@@ -966,7 +928,7 @@ void MementoMoriAddons::ApplyEntry(Entry& entry)
 	SDK::UDataTable* survivorTable = LoadTable(survivorTablePath);
 	if (survivorTable == nullptr)
 	{
-		printf("[DBDMementoMori] Line %s: couldn't load the survivors' animation table\n", entry.line.c_str());
+		Log::Write("Line %s: couldn't load the survivors' animation table", entry.line.c_str());
 		return;
 	}
 
@@ -978,18 +940,143 @@ void MementoMoriAddons::ApplyEntry(Entry& entry)
 	{
 		SDK::UDataTable* victorTable = LoadTable(victorTablePath);
 		if (victorTable == nullptr || ApplyAnimations(entry, victorTable, Role::Victor) == false)
-			printf("[DBDMementoMori] Line %s: couldn't change Victor's animation table\n", entry.line.c_str());
+			Log::Write("Line %s: couldn't change Victor's animation table", entry.line.c_str());
 	}
 
-	const std::string sectionName = WideToUtf8(entry.sectionName);
+	const std::string sectionName = Text::WideToUtf8(entry.sectionName);
 	if (entry.isApplied == false)
 	{
-		printf("[DBDMementoMori] Line %s: [%s] has no animation to use, it keeps the game's Memento Mori\n", entry.line.c_str(), sectionName.c_str());
+		Log::Write("Line %s: [%s] has no animation to use, it keeps the game's Memento Mori", entry.line.c_str(), sectionName.c_str());
 		return;
 	}
 
-	printf("[DBDMementoMori] Line %s: [%s] has a new Memento Mori (killer \"%s\", male \"%s\", female \"%s\")\n", entry.line.c_str(), sectionName.c_str(),
+	Log::Write("Line %s: [%s] has a new Memento Mori (killer \"%s\", male \"%s\", female \"%s\")", entry.line.c_str(), sectionName.c_str(),
 		DescribeAnimation(entry, Role::Killer).c_str(), DescribeAnimation(entry, Role::Male).c_str(), DescribeAnimation(entry, Role::Female).c_str());
+}
+
+
+
+
+/* [KLR_01] or [Global_Menu]: for the sound banks that don't belong to a killer of the character table. */
+void MementoMoriAddons::FindSoundBankSections()
+{
+	for (Entry& entry : entries)
+	{
+		entry.isSoundBank = SoundBanks::IsGameBank(entry.sectionName);
+		if (entry.isSoundBank && (entry.animations.empty() == false || entry.soundLines.empty() == false))
+			Log::Write("Line %s: [%s] is a sound bank, only its \"soundbank =\" lines are used. The others need the section of a killer or of a cosmetic", entry.line.c_str(), Text::WideToUtf8(entry.sectionName).c_str());
+	}
+}
+
+/* The game numbers the sound banks of its killers like the killers themselves. */
+std::wstring MementoMoriAddons::GetSoundBankName(const Entry& entry)
+{
+	const int number = entry.killer->CharacterIndex - FirstKillerIndex + 1;
+	return (number < 10 ? L"KLR_0" : L"KLR_") + std::to_wstring(number);
+}
+
+void MementoMoriAddons::ResolveSoundBanks(const Entry& entry)
+{
+	if (entry.soundBanks.empty())
+		return;
+
+	const std::wstring bankName = GetSoundBankName(entry);
+	if (SoundBanks::IsGameBank(bankName) == false)
+	{
+		Log::Write("Line %s: ignoring the \"soundbank =\" lines of [%s], killer \"%s\" has no sound bank \"%s\". Write them in a section with the name of the killer's sound bank", entry.line.c_str(),
+			Text::WideToUtf8(entry.sectionName).c_str(), entry.killerId.c_str(), Text::WideToUtf8(bankName).c_str());
+		return;
+	}
+
+	for (size_t index : entry.soundBanks)
+	{
+		if (SoundBanks::IsUsable(index) == false)
+			continue;
+
+		SoundBanks::SetBank(index, bankName);
+		Log::Write("Line %s: [%s] adds the soundbank \"%s\" to \"%s\"", SoundBanks::GetLine(index).c_str(), Text::WideToUtf8(entry.sectionName).c_str(), SoundBanks::Describe(index).c_str(), Text::WideToUtf8(bankName).c_str());
+
+		size_t gameEventCount = 0;
+		std::string gameEventName;
+		for (uint32_t eventId : SoundBanks::GetUnconditionalEventIds(index))
+		{
+			const AudioEvents::GameEvent* gameEvent = AudioEvents::FindGameEvent(eventId);
+			if (gameEvent == nullptr)
+				continue;
+
+			gameEventCount++;
+			gameEventName = gameEvent->name;
+		}
+
+		if (gameEventCount != 0)
+			Log::Write("Line %s: %zu audio event(s) of \"%s\" have a name of the game, for example \"%s\". They play with every cosmetic, together with the game's sound. To replace the game's sound, "
+				"give yours a new name and write \"%s = <new name>\"", SoundBanks::GetLine(index).c_str(), gameEventCount, SoundBanks::Describe(index).c_str(), gameEventName.c_str(), gameEventName.c_str());
+	}
+}
+
+/* Why the new audio event can't play. Empty: it can. */
+std::string MementoMoriAddons::FindProblem(const Entry& entry, const SoundLine& soundLine)
+{
+	const uint32_t newId = AudioEvents::GetId(soundLine.newName);
+	const std::wstring bankName = GetSoundBankName(entry);
+	if (SoundBanks::HasAddedEvent(bankName, newId))
+		return std::string();
+
+	if (const AudioEvents::GameEvent* gameEvent = AudioEvents::FindGameEvent(newId))
+	{
+		if (SoundBanks::IsKillerBank(gameEvent->bankName) == false || gameEvent->bankName == bankName)
+			return std::string();
+
+		return "it is in the sound bank of another killer (\"" + Text::WideToUtf8(gameEvent->bankName) + "\")";
+	}
+
+	if (SoundBanks::ReadGameEventIds(bankName).count(newId) != 0)
+		return std::string();
+
+	const std::string sectionName = Text::WideToUtf8(entry.sectionName);
+	if (entry.soundBanks.empty())
+		return "the game has no audio event with this name, and [" + sectionName + "] has no \"soundbank =\" line that brings it";
+
+	if (std::none_of(entry.soundBanks.begin(), entry.soundBanks.end(), SoundBanks::IsUsable))
+		return "the soundbank of [" + sectionName + "] can't be used";
+
+	return "the soundbank of [" + sectionName + "] has no audio event with this name";
+}
+
+/* A mistake costs only its own line. The game's sound plays then, not silence. */
+void MementoMoriAddons::ResolveSoundLines(const Entry& entry)
+{
+	const std::string sectionName = Text::WideToUtf8(entry.sectionName);
+	const std::wstring bankName = GetSoundBankName(entry);
+	for (const SoundLine& soundLine : entry.soundLines)
+	{
+		const std::string problem = FindProblem(entry, soundLine);
+		if (problem.empty() == false)
+		{
+			Log::Write("Line %s: ignoring \"%s = %s\", %s", soundLine.line.c_str(), soundLine.name.c_str(), soundLine.newName.c_str(), problem.c_str());
+			continue;
+		}
+
+		AudioEvents::Override newOverride;
+		newOverride.line = soundLine.line;
+		newOverride.name = soundLine.name;
+		newOverride.newName = soundLine.newName;
+		newOverride.newId = AudioEvents::GetId(soundLine.newName);
+		newOverride.characterIndex = entry.killer->CharacterIndex;
+		newOverride.isCosmetic = entry.isCosmetic;
+		newOverride.cosmeticName = entry.cosmeticName;
+		AudioEvents::Add(newOverride);
+
+		/* The line stays in any case: a mod may bring such an audio event. */
+		const uint32_t eventId = AudioEvents::GetId(soundLine.name);
+		const AudioEvents::GameEvent* gameEvent = AudioEvents::FindGameEvent(eventId);
+		if (gameEvent == nullptr && SoundBanks::HasAddedEvent(bankName, eventId) == false && SoundBanks::ReadGameEventIds(bankName).count(eventId) == 0)
+			Log::Write("Line %s: the game has no audio event \"%s\", is it spelled right?", soundLine.line.c_str(), soundLine.name.c_str());
+		else if (gameEvent != nullptr && SoundBanks::IsKillerBank(gameEvent->bankName) && gameEvent->bankName != bankName)
+			Log::Write("Line %s: \"%s\" is a sound of another killer (\"%s\"), \"%s\" never plays it", soundLine.line.c_str(), soundLine.name.c_str(), Text::WideToUtf8(gameEvent->bankName).c_str(), entry.killerId.c_str());
+		else
+			Log::Write("Line %s: [%s] replaces \"%s\" with \"%s\"", soundLine.line.c_str(), sectionName.c_str(), soundLine.name.c_str(), soundLine.newName.c_str());
+	}
 }
 
 
@@ -1016,26 +1103,20 @@ bool MementoMoriAddons::InstallTagHook()
 	SDK::ASlasherPlayer* defaultKiller = SDK::ASlasherPlayer::GetDefaultObj();
 	if (defaultKiller == nullptr)
 	{
-		printf("[DBDMementoMori] Couldn't resolve the SlasherPlayer default object, cosmetics keep the game's Memento Mori\n");
+		Log::Write("Couldn't resolve the SlasherPlayer default object, cosmetics keep the game's Memento Mori");
 		return false;
 	}
 
 	void** vtable = *reinterpret_cast<void***>(reinterpret_cast<uint8_t*>(defaultKiller) + AnimTagsInterfaceOffset);
 	void* target = vtable[AnimTagsVtableSlot];
 
-	const MH_STATUS initStatus = MH_Initialize();
-	const bool isHooked =
-		(initStatus == MH_OK || initStatus == MH_ERROR_ALREADY_INITIALIZED) &&
-		MH_CreateHook(target, reinterpret_cast<void*>(&HookGetAnimTags), reinterpret_cast<void**>(&originalGetAnimTags)) == MH_OK &&
-		MH_EnableHook(target) == MH_OK;
-
-	if (isHooked == false)
+	if (GameApi::InstallHook(target, reinterpret_cast<void*>(&HookGetAnimTags), reinterpret_cast<void**>(&originalGetAnimTags)) == false)
 	{
-		printf("[DBDMementoMori] Failed to hook DBDPlayer::GetAnimTags at 0x%p (MH_Initialize: %d), cosmetics keep the game's Memento Mori\n", target, static_cast<int>(initStatus));
+		Log::Write("Failed to hook DBDPlayer::GetAnimTags at 0x%p, cosmetics keep the game's Memento Mori", target);
 		return false;
 	}
 
-	printf("[DBDMementoMori] Hooked DBDPlayer::GetAnimTags at 0x%p, killers get a tag for the cosmetics they wear\n", target);
+	Log::Write("Hooked DBDPlayer::GetAnimTags at 0x%p, killers get a tag for the cosmetics they wear", target);
 	return true;
 }
 
@@ -1058,33 +1139,26 @@ void __fastcall MementoMoriAddons::HookGetAnimTags(void* animTagsInterface, RawA
 	__except (EXCEPTION_EXECUTE_HANDLER)
 	{
 		isTagHookEnabled = false;
-		printf("[DBDMementoMori] Exception 0x%08lX while reading a killer's cosmetics, cosmetics keep the game's Memento Mori from now on\n", GetExceptionCode());
-		fflush(stdout);
+		Log::Write("Exception 0x%08lX while reading a killer's cosmetics, cosmetics keep the game's Memento Mori from now on", GetExceptionCode());
 	}
 	isReadingCosmetics = false;
 }
 
 void MementoMoriAddons::AddCosmeticTags(SDK::AActor* player, RawArray<SDK::FName>* tags)
 {
-	SDK::UActorComponent* component = player->GetComponentByClass(SDK::UCustomizedSkeletalMesh::StaticClass());
-	if (component == nullptr)
-		return;
-
-	const SDK::TArray<SDK::FName> cosmeticNames = static_cast<SDK::UCustomizedSkeletalMesh*>(component)->GetCurrentCustomizationItems();
-	const RawArray<SDK::FName>& cosmetics = reinterpret_cast<const RawArray<SDK::FName>&>(cosmeticNames);
-
+	const std::vector<SDK::FName> cosmetics = GameApi::GetWornCosmetics(player);
 	for (Entry& entry : entries)
 	{
 		if (entry.isCosmetic == false || entry.isApplied == false || entry.ownTagName.empty() == false)
 			continue;
 
-		if (ContainsName(cosmetics, entry.cosmeticName) == false || ContainsName(*tags, entry.cosmeticTag))
+		if (HasTag(cosmetics, entry.cosmeticName) == false || ContainsName(*tags, entry.cosmeticTag))
 			continue;
 
 		if (tags->count >= tags->capacity)
 		{
 			const int32_t newCapacity = tags->count + 1;
-			void* newData = ReallocMemory(tags->data, static_cast<size_t>(newCapacity) * sizeof(SDK::FName));
+			void* newData = GameApi::ReallocMemory(tags->data, static_cast<size_t>(newCapacity) * sizeof(SDK::FName));
 			if (newData == nullptr)
 				break;
 
@@ -1097,13 +1171,9 @@ void MementoMoriAddons::AddCosmeticTags(SDK::AActor* player, RawArray<SDK::FName
 		if (entry.lastLoggedPlayer != player)
 		{
 			entry.lastLoggedPlayer = player;
-			printf("[DBDMementoMori] %s wears \"%s\", using the Memento Mori of line %s\n", player->GetName().c_str(), WideToUtf8(entry.sectionName).c_str(), entry.line.c_str());
-			fflush(stdout);
+			Log::Write("%s wears \"%s\", using the Memento Mori of line %s", player->GetName().c_str(), Text::WideToUtf8(entry.sectionName).c_str(), entry.line.c_str());
 		}
 	}
-
-	if (cosmetics.data != nullptr)
-		FreeMemory(cosmetics.data);
 }
 
 /* Runs on the game thread. */
@@ -1119,8 +1189,7 @@ void MementoMoriAddons::Update()
 		if (hasLoggedWaitingForTables == false)
 		{
 			hasLoggedWaitingForTables = true;
-			printf("[DBDMementoMori] Waiting for the game to load its characters and cosmetics...\n");
-			fflush(stdout);
+			Log::Write("Waiting for the game to load its characters and cosmetics...");
 		}
 		return;
 	}
@@ -1132,85 +1201,96 @@ void MementoMoriAddons::Update()
 
 	for (Entry& entry : entries)
 	{
-		if (ResolveSection(characterTables, cosmeticTables, entry) == false)
+		if (entry.isSoundBank == false && ResolveSection(characterTables, cosmeticTables, entry) == false)
 			entry.killer = nullptr;
 	}
+
+	/* All sound banks before the first audio event: a cosmetic may use one from the section of its killer. */
+	for (const Entry& entry : entries)
+	{
+		if (entry.killer != nullptr)
+			ResolveSoundBanks(entry);
+	}
+
+	for (const Entry& entry : entries)
+	{
+		if (entry.killer != nullptr)
+			ResolveSoundLines(entry);
+	}
+
+	AudioEvents::Install();
 
 	/* Every entry goes to the front of the rows, so the last one comes first: of two worn cosmetics the upper section wins. */
 	for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry)
 	{
-		if (entry->killer != nullptr && ResolveKillerTable(*entry))
+		if (entry->killer != nullptr && entry->animations.empty() == false && ResolveKillerTable(*entry))
 			ApplyEntry(*entry);
 	}
 
 	if (HasAppliedCosmetic())
 		isTagHookEnabled = InstallTagHook();
 
-	printf("[DBDMementoMori] Done in %llu ms\n", GetTickCount64() - startTick);
-	fflush(stdout);
+	Log::Write("Done in %llu ms", GetTickCount64() - startTick);
 }
 
 
 
 
-void MementoMoriAddons::Init(HMODULE module)
+void MementoMoriAddons::ReadConfig(HMODULE module)
 {
-	if (IsSupportedGameVersion() == false)
+	std::filesystem::path contentPath;
+	if (GameApi::FindContentFolder(module, contentPath) == false)
 	{
-		printf("[DBDMementoMori] The game isn't version 6.7.2, nothing to do\n");
-		fflush(stdout);
+		Log::Write("Couldn't find the game's Content folder from the ASI module location, nothing to do");
 		return;
 	}
 
-	/* First of all: DeadByDaylight.log doesn't record anything earlier, and the messages about the config file belong in it. */
+	const std::filesystem::path configFolderPath = contentPath / L"MementoMoriAddons";
+	Log::Write("Config folder: %s", Text::WideToUtf8(configFolderPath.wstring()).c_str());
+
+	Readme::Ensure(configFolderPath);
+	ReadOldConfigFile(contentPath / L"MementoMoriAddons.ini");
+	ReadConfigFiles(configFolderPath);
+	RemoveEmptyEntries();
+	Log::Write("Parsed %zu section(s)", entries.size());
+
+	SoundBanks::Install(configFolderPath);
+}
+
+void MementoMoriAddons::Init(HMODULE module)
+{
+	if (GameApi::IsSupportedVersion() == false)
+	{
+		Log::Start();
+		Log::Write("The game isn't version 6.7.2, nothing to do");
+		return;
+	}
+
+	/* At once: the game loads its first sound banks right at the start. */
+	ReadConfig(module);
+
 	while (Utilities::Game::IsInitialized() == false)
 		Sleep(10);
 
-	printf("[DBDMementoMori] Game is initialized, starting initialization sequence...\n");
-
-	std::filesystem::path contentPath;
-	if (FindContentPath(module, contentPath) == false)
-	{
-		printf("[DBDMementoMori] Couldn't find the game's Content folder from the ASI module location, nothing to do\n");
-		fflush(stdout);
-		return;
-	}
-
-	configFilePath = contentPath / L"MementoMoriAddons.ini";
-	printf("[DBDMementoMori] Config file: %s\n", WideToUtf8(configFilePath.wstring()).c_str());
-
-	bool isCreated = false;
-	std::string content;
-	if (EnsureConfigFileExists(configFilePath, isCreated) == false || ReadConfigFile(configFilePath, content) == false)
-	{
-		printf("[DBDMementoMori] Couldn't access the config file, nothing to do\n");
-		fflush(stdout);
-		return;
-	}
-
-	printf("[DBDMementoMori] %s config file\n", isCreated ? "Created default" : "Reading existing");
-	ParseConfigFile(content, std::wstring());
-	ReadPackConfigFiles(contentPath / L"MementoMoriAddons");
-	RemoveEmptyEntries();
-	printf("[DBDMementoMori] Parsed %zu section(s)\n", entries.size());
-	fflush(stdout);
-
+	Log::Start();
+	Log::Write("Game is initialized");
 	if (entries.empty())
 	{
-		printf("[DBDMementoMori] No Memento Moris to add, nothing to do\n");
-		fflush(stdout);
+		Log::Write("No animations or sounds to add, nothing to do");
 		return;
 	}
 
-	printf("[DBDMementoMori] Hooking the game thread...\n");
-	fflush(stdout);
+	SoundBanks::CheckFiles();
+	FindSoundBankSections();
+	if (std::all_of(entries.begin(), entries.end(), [](const Entry& entry) { return entry.isSoundBank; }))
+		return;
+
+	Log::Write("Hooking the game thread...");
 	if (GameThread::Install(Update, updateIntervalMs) == false)
 	{
-		printf("[DBDMementoMori] Couldn't hook the game thread, no Memento Mori will be added\n");
-		fflush(stdout);
+		Log::Write("Couldn't hook the game thread, nothing will be added");
 		return;
 	}
 
-	fflush(stdout);
 	GameThread::KeepInstalled();
 }

@@ -1,48 +1,208 @@
+![DBDMementoMori](banner.png)
+
 # DBDMementoMori
 
-An ASI mod for Dead by Daylight 6.7.2 that gives killers new Memento Mori animations. You write a few lines in a text file, the mod does the rest.
+DBDMementoMori is an ASI mod for Dead by Daylight 6.7.2. It gives killers new Memento Mori animations and new sounds while the game runs. The mod does not replace game files.
 
-- **For a killer or for one outfit.** Everyone else keeps their own mori.
-- **Other animations too:** hooking, picking up, grabbing and more.
-- **Killers from mods work.** The mod reads the game's own character table.
-- **No game file is replaced.** It all happens while the game runs.
+## Features
+
+- You can set one animation for the killer and for each survivor role.
+- You can add your own sound bank and replace each audio event of the game with your own audio event.
+- You can set animations and sounds for one killer or for one cosmetic.
+- The mod works with the game's killers and with killers from mods.
+- The mod reads the game's tables and Blueprints. You do not need to edit them.
 
 ## Install
 
-You need Dead by Daylight 6.7.2 with an ASI loader that reads `DeadByDaylight\Binaries\ASI Mods`.
+| File | Folder |
+|---|---|
+| `DBDMementoMori.asi` | `DeadByDaylight\Binaries\ASI Mods` |
+| Your `.ini` files | `DeadByDaylight\Content\MementoMoriAddons`. The mod reads every `.ini` file in this folder. |
+| The pak file with your animations and sound banks | `DeadByDaylight\Content\Paks` |
 
-1. Put `DBDMementoMori.asi` in `DeadByDaylight\Binaries\ASI Mods`.
-2. Start the game up to the main menu, then close it.
-3. The mod has made its file: `DeadByDaylight\Content\MementoMoriAddons.ini`.
+At the first start, the mod creates `DeadByDaylight\Content\MementoMoriAddons\README.txt`. It also updates this file when the file is missing or has an old version.
 
-## Your first mori
+## Configure the .ini files
 
-The Trapper kills like the Wraith. Both animations are in the game already, so you can try it right away. Put this at the end of `MementoMoriAddons.ini`:
+Each `.ini` file in `DeadByDaylight\Content\MementoMoriAddons` has sections. Each section sets animations and sounds for one killer or one cosmetic.
 
 ```ini
+# Animations for one cosmetic
+[TR_Body009]
+killer = /Game/MyMod/AM_MyMori
+male   = /Game/MyMod/AM_M_MyMori
+female = /Game/MyMod/AM_F_MyMori
+
+# Animations for one killer, with all cosmetics
 [Chuckles]
-killer = DeadByDaylight/Content/Characters/Slashers/Wraith/Montage/Interactions/AM_TW_Mori01
-male   = DeadByDaylight/Content/Characters/Campers/Common/Animation/Male/Montage/AM_M_TW_Mori01
-female = DeadByDaylight/Content/Characters/Campers/Common/Animation/Female/Montage/AM_F_TW_Mori01
+killer = /Game/MyMod/AM_OtherMori
+male   = /Game/MyMod/AM_M_OtherMori
+female = /Game/MyMod/AM_F_OtherMori
 ```
 
-Start the game and kill a survivor as the Trapper.
+Lines that start with `#`, `;` or `//` are comments.
 
-## The file
+- Save the files as UTF-8.
+- The mod ignores spaces and TABs around the lines and around `=`, `.` and `+`.
+- The order of the lines in a section does not matter. For example, `tag = ...` can be before or after the animation lines.
+- The parts of a key must be in this order: `<role>`, `.<row>`, `+<tag>`.
 
-### Who gets it
+### Section names
 
-| Section | Who |
+| Section | Applies to |
 |---|---|
-| `[TR_Body009]` | a killer who wears this cosmetic (head, body or weapon) |
-| `[Chuckles]` | a killer in any clothes, by `CharacterId` |
-| `[268435456]` | the same killer, by `CharacterIndex` |
+| `[TR_Body009]` | The killer while the killer wears this cosmetic. The cosmetic can be a head, body or weapon item. |
+| `[Chuckles]` | All cosmetics of the killer with `CharacterId` `Chuckles`. |
+| `[268435456]` | The killer with `CharacterIndex` `268435456`. |
 
-- Names from the menu, such as `Trapper`, don't work. All IDs are in the list below.
-- A cosmetic's section beats its killer's section. Of two worn cosmetics, the upper section wins.
+- `CharacterId` and `CharacterIndex` are columns in the game table `CharacterDescriptionDB`.
+- Names such as `Trapper` do not work as section names.
+- The mod ignores upper and lower case in section names.
+- A cosmetic section has priority over the killer section.
+- If the killer wears two cosmetics with sections, the section that is higher in the file wins.
+- The other cosmetics of the killer keep the game's Memento Mori and the game's sounds.
+
+### Animation lines
+
+| Line | Animation for |
+|---|---|
+| `killer` | The killer |
+| `male` | A male survivor |
+| `female` | A female survivor |
+| `victor` | Victor in the Twins' Memento Mori |
+
+- If a line is missing, the game's animation stays for that role.
+- If the section has only `male` or only `female`, both roles use that animation.
+- The file must be an Animation Montage.
+- The mod accepts these path formats:
+  - `/Game/MyMod/AM_MyMori`
+  - `/Game/MyMod/AM_MyMori.AM_MyMori`
+  - `DeadByDaylight/Content/MyMod/AM_MyMori.uasset`
+- The montage must use the same slot as the killer's own Memento Mori. If it does not, the killer stands still.
+- A prop must come from the montage. For example, add an AnimNotify to the montage that spawns the prop.
+
+### Tags
+
+The game gives each player a set of tags. A tag is a text label, for example `Chuckles` for the Trapper. Each animation mapping also has a set of tags. The game selects the mapping that shares the most tags with the player.
+
+The mod uses tags to select the new animation for the correct killer and cosmetic:
+
+- The killer always has the tag `CharacterId` from the character table.
+- A cosmetic usually has no tag. The mod creates the tag `MementoMori_<cosmetic ID>`. For example, `[TR_Body009]` uses `MementoMori_TR_Body009`.
+- The mod adds this tag to the killer's tags while the killer wears that cosmetic. A hook on `DBDPlayer::GetAnimTags` does this. You do not need to do anything.
+
+#### `tag = <name>`
+
+Use this line only in a cosmetic section, when the game already gives this tag to the player. For example, a Blueprint can give this tag.
+
+- The mod then uses that tag instead of its own `MementoMori_<cosmetic ID>` tag.
+- If the game does not give this tag, the game does not select the new animation.
+- Example: `tag = NaughtyBear` in `[TR_Body018]` tells the mod to use the tag `NaughtyBear` instead of `MementoMori_TR_Body018`.
+
+#### `+<tag>` condition
+
+Add `+<tag>` to a key to apply the line only while the player has this tag.
+
+- Example: `male+AnimTag_BrotherAttached = /Game/MyMod/AM_VictorMori` applies only while Victor is attached to Charlotte.
+- Use the exact tag name from the game data.
+
+#### `<role>.<row>` row
+
+Add `.<row>` to a key to change another animation row, not the Memento Mori row.
+
+- For `killer`, the row is in the killer's own animation table.
+- For `male` and `female`, the row is in the survivors' table `CamperAnimationMappings`.
+- For `victor`, the row is in Victor's table `Slasher022_Twin_AnimMappings`.
+- Example: `male.Attack_Slash_FullObstructed = /Game/MyMod/AM_Slash` changes the survivor row `Attack_Slash_FullObstructed`.
+- You can use both parts: `male.HookCamper+AnimTag_BrotherAttached = /Game/MyMod/AM_Camper`.
+- The full list of rows: [ANIMATION_ROWS.md](ANIMATION_ROWS.md).
+
+Most mods do not need the `tag`, `+<tag>` and `.<row>` options.
+
+### Example with a cosmetic tag
+
+```ini
+[TR_Body018]
+tag = NaughtyBear
+male.Attack_Slash_FullObstructed = /Game/MyMod/AM_Slash
+female.Attack_Slash_FullObstructed = /Game/MyMod/AM_Slash
+```
+
+This section applies while the killer wears `TR_Body018`. It uses the existing tag `NaughtyBear`. It changes the survivor attack row `Attack_Slash_FullObstructed`.
+
+## Sounds
+
+You can use sounds and animations in the same section.
+
+```ini
+# Sounds for one cosmetic
+[TR_Body009]
+soundbank = /Game/MyMod/MySoundBank.bnk
+AudioEvent_K01_GRUNT_Hurt         = AudioEvent_MyHurt
+AudioEvent_K01_GRUNT_Satisfaction = AudioEvent_MyLaugh
+
+# Sounds for one killer, with all cosmetics
+[Chuckles]
+soundbank = /Game/MyMod/MyOtherSoundBank.bnk
+AudioEvent_K01_PWR_BearTrap_Snap = AudioEvent_MyTrapSnap
+```
+
+An audio event is the name that starts a sound in the game. When the game starts the audio event on the left side, the mod starts the audio event on the right side.
+
+### `soundbank = <path>`
+
+This line adds your sound bank to the killer's sound bank. The game loads them together. You can write several of these lines in a section.
+
+| Your sound bank is in | Path |
+|---|---|
+| A pak | `/Game/MyMod/MySoundBank.bnk` or `DeadByDaylight/Content/MyMod/MySoundBank.bnk` |
+| The folder `MementoMoriAddons` | `MySoundBank.bnk` or `MyMod/MySoundBank.bnk` |
+
+This line alone does not replace a sound. Your audio events play only when one of these items starts them:
+
+- An audio event line in a `.ini` file
+- Your own animation (an `AkEvent` notify) or your own Blueprint
+
+### `<audio event of the game> = <your audio event>`
+
+- In a cosmetic section, the mod replaces the sound only while the killer wears this cosmetic.
+- In a killer section, the mod replaces the sound with all cosmetics of this killer.
+- A cosmetic section has priority over the killer section.
+- The right side can be an audio event from your sound bank or an audio event of the game. For example: `AudioEvent_K01_PWR_BearTrap_Open = AudioEvent_K01_PWR_BearTrap_Snap`.
+- Many sounds have one audio event to start and one to stop, for example `..._Start` and `..._Stop`. Write a line for each of them.
+- If your audio event is not in the game, the game's sound plays. There is no silence.
+- The full list of the game's audio events: [AUDIO_EVENTS.md](AUDIO_EVENTS.md).
+
+### Make a sound bank
+
+Use [Wwise](https://www.audiokinetic.com) **2021.1**. Sound banks from other versions do not work.
+
+1. Import your sounds. Make an audio event for each sound, for example `AudioEvent_MyHurt`.
+2. Give each audio event a new name. If the name is the same as in the game, your sound plays together with the game's sound, with every cosmetic. This does not apply to sounds in a Wwise Switch Container that selects the cosmetic.
+3. Do not select **Stream** for the sounds. The sounds must be in the sound bank.
+4. Make a sound bank, add the audio events, and generate it for Windows.
+
+Your sounds use the volume setting for sound effects. For a different volume setting, give your bus the name of a game bus: `World`, `Menu`, `Killer`, `Survivor` or `Music`.
+
+### Other sound banks
+
+A section can also have the name of one of the game's sound banks, for example `[Global_Menu]` or `[KLR_37]`. Use it for a sound bank that does not belong to a killer in the character table. This section can only have `soundbank` lines.
+
+If two mods change the same object of a sound bank, the first mod wins. The log reports this.
+
+## Animation rows
+
+The full list of animation rows is in [ANIMATION_ROWS.md](ANIMATION_ROWS.md).
+
+- For `killer.<row>`, the row is in the killer's own animation table. A killer has only some of these rows.
+- For `male.<row>` and `female.<row>`, the row is in `CamperAnimationMappings`.
+- For `victor.<row>`, the row is in `Slasher022_Twin_AnimMappings`.
+- If a row is missing, the mod logs `table "..." has no row "..."` and skips the line.
+
+## Killer IDs
 
 <details>
-<summary><b>The IDs of the game's killers</b></summary>
+<summary>CharacterId and CharacterIndex of the game's killers</summary>
 
 | Killer | CharacterId | CharacterIndex |
 |---|---|---|
@@ -77,108 +237,107 @@ Start the game and kill a survivor as the Trapper.
 | Mastermind | `K29` | `268435484` |
 | Knight | `K30` | `268435485` |
 | Skull Merchant | `K31` | `268435486` |
+| Singularity | `K32` | `268435487` |
+| Xenomorph | `K33` | `268435488` |
+| Good Guy | `K34` | `268435489` |
+| Unknown | `K35` | `268435490` |
+| Lich | `K36` | `268435491` |
+| Dark Lord | `K37` | `268435492` |
+| Houndmaster | `K38` | `268435493` |
+| Ghoul | `K39` | `268435494` |
+| Animatronic | `K40` | `268435495` |
+| Krasue | `K41` | `268435496` |
+| First | `K42` | `268435497` |
+| Slasher | `K43` | `268435498` |
+| Judgment | `K44` | `268435499` |
+| Art the Clown | `K45` | `268435500` |
 
 </details>
-
-### Which animation
-
-| Line | Animation of |
-|---|---|
-| `killer` | the killer |
-| `male`, `female` | the survivor. With only one of the two, both use it |
-| `victor` | Victor, in the Twins' mori |
-
-- A line you leave out keeps the game's own animation.
-- The file has to be an **Animation Montage**, with the same slot as the killer's own mori.
-- Write the path as FModel shows it, or as Unreal does: `/Game/MyMod/AM_MyMori`.
-- Your own animations go into a pak in `DeadByDaylight\Content\Paks`.
-
-### Other animations than the mori
-
-Add the name of a table row after a dot:
-
-```ini
-[Chuckles]
-killer.HookCamper = /Game/MyMod/AM_MyHook
-male.HookCamper   = /Game/MyMod/AM_M_MyHook
-female.HookCamper = /Game/MyMod/AM_F_MyHook
-```
-
-| Line | The row is in |
-|---|---|
-| `killer.<row>` | the killer's own table, such as `Slasher001_AnimMappings` |
-| `male.<row>`, `female.<row>` | `CamperAnimationMappings` |
-| `victor.<row>` | `Slasher022_Twin_AnimMappings` |
-
-It works for what a killer and a survivor do together. Don't count on it for what a survivor does alone, such as a vault. Animations without a row, such as walking, can't be changed.
-
-<details>
-<summary><b>Two lines for special cases</b></summary>
-
-| Line | Does |
-|---|---|
-| `male+AnimTag_BrotherAttached = ...` | only while the killer has this tag, here: Victor sits on Charlotte's back |
-| `tag = AnimTag_MyOutfit` | for a cosmetic with a Blueprint of its own that already gives this tag. The mod then uses it instead of its own one |
-
-</details>
-
-## With friends
-
-Every player's game picks the animations by itself. For the same mori on every screen, everyone needs the mod, the same lines, and the pak if the animations are your own. A player without them sees the game's own mori.
-
-## It doesn't work?
-
-Open `DeadByDaylight\Binaries\Win64\Logs\DeadByDaylight.log` and search for `[DBDMementoMori]`. A mistake is named with its line, and only that line is ignored.
-
-| Message | Means |
-|---|---|
-| `the game has no killer or cosmetic with this ID` | the section is misspelled |
-| `it isn't a killer's cosmetic` | the cosmetic belongs to a survivor |
-| `the game has no such file` | wrong path, or the pak isn't loaded |
-| `it isn't an Animation Montage` | the file is something else, such as an Animation Sequence |
-| `table "..." has no row "..."` | the name after the dot is misspelled, or this killer doesn't have it |
-| `has "_characterIndex" ... instead of ...` | see [Killers from a mod](#killers-from-a-mod) |
 
 ## For mod makers
 
-### Bring your own file
-
-Don't ship a `MementoMoriAddons.ini`, it would replace the player's own. Name your file like your pak and put it in this folder:
+Put your sections in a `.ini` file with any name in this folder:
 
 ```
 DeadByDaylight\Content\MementoMoriAddons\7001(MyMod).ini
 ```
 
-The mod reads every `.ini` in there, so several mods work side by side. If the player's own file has the same section, the player's wins.
+- The mod reads every `.ini` file in this folder.
+- The file has the format described above.
+- Two files can have the same section. The mod uses the lines of both files. If both files have the same line, the first file in alphabetical order wins.
+- You can install several mods together.
 
-### Killers from a mod
+## Killers from a mod
 
-They work like the game's, if they have what every killer has:
+Killers from mods work like the game's killers. They need these items:
 
 | Where | What |
 |---|---|
-| a `CharacterDescriptionDB` table | a row with `CharacterIndex`, `CharacterId`, `Role` and `GamePawn` |
-| the killer's Blueprint | `_characterIndex` with the same number. A copied Blueprint still has the old one |
-| its montage player | `_playerSpecificMappingsTable`: a table with a `Kill` row |
+| The `CharacterDescriptionDB` table | A row with `CharacterIndex`, `CharacterId`, `Role` and `GamePawn` |
+| The killer's Blueprint | `_characterIndex` with the same value. A copied Blueprint can still have the old value. The log reports this. |
+| The montage player | `_playerSpecificMappingsTable`: a table with a `Kill` row |
+| The sound banks | `KLR_<number>`, where the number is `CharacterIndex` - `268435455`. For a different name, see [Other sound banks](#other-sound-banks). |
 
-### Limits
+## With friends
 
-- Props have to come from the montage, for example from a notify that spawns them.
-- What a killer's own mori adds beside these animations stays: the Dredge's extra arms, the Cenobite's chains.
+Each player's game selects the animations and sounds from its own files.
 
-## Build
-
-| System | How |
+| The player has the mod, the pak and the section | The player sees |
 |---|---|
-| Windows | open `DBDMementoMori.sln` in Visual Studio, choose `Release` and `x64` |
-| Linux | install clang and lld, run `xwin --accept-license splat --output ~/.xwin` once, then `./build.sh` |
+| Yes | The new Memento Mori |
+| No | The game's Memento Mori |
 
-Everything else it needs comes with the source. How the code works: [AGENT.md](AGENT.md).
+This is also correct for sounds. For the same Memento Mori and the same sounds, all players need the same files.
 
-## Credits and licence
+## Log
 
-- By Karasu. Structure, `Utilities` and `GameThread` come from [Cranch-fur](https://github.com/Cranch-fur)'s [DBDSpecialEvent](https://github.com/Cranch-fur/DBDSpecialEvent) and [DBDAssetRegistry](https://github.com/Cranch-fur/DBDAssetRegistry).
-- [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu. The game SDK is made with [Dumper-7](https://github.com/Encryqed/Dumper-7).
-- **GPL-3.0**, see [LICENSE.txt](LICENSE.txt). If you pass the mod on, pass on its source too.
+The mod writes to `DeadByDaylight\Binaries\Win64\Logs\DeadByDaylight.log`. Each line starts with `[DBDMementoMori]`.
 
-A fan project, not connected to Behaviour Interactive.
+```
+[DBDMementoMori] Line 6 of 7001(MyMod).ini: section [TR_Body009]
+[DBDMementoMori] Line 6 of 7001(MyMod).ini: [TR_Body009] is a cosmetic of "Chuckles" (268435456)
+[DBDMementoMori] Line 6 of 7001(MyMod).ini: [TR_Body009] has a new Memento Mori (killer "/Game/MyMod/AM_MyMori.AM_MyMori", ...)
+[DBDMementoMori] BP_Slasher_Character_01_C_2147470771 wears "TR_Body009", using the Memento Mori of line 6 of 7001(MyMod).ini
+[DBDMementoMori] Line 10 of 7001(MyMod).ini: [TR_Body009] adds the soundbank "/Game/MyMod/MySoundBank.bnk" to "KLR_01"
+[DBDMementoMori] Line 11 of 7001(MyMod).ini: [TR_Body009] replaces "AudioEvent_K01_GRUNT_Hurt" with "AudioEvent_MyHurt"
+[DBDMementoMori] KLR_01: "/Game/MyMod/MySoundBank.bnk" adds 3 recordings and 12 objects
+[DBDMementoMori] Line 11 of 7001(MyMod).ini: "AudioEvent_MyHurt" plays instead of "AudioEvent_K01_GRUNT_Hurt"
+```
+
+The last two lines are in the log after the game loads the killer's sound bank and after the sound plays for the first time.
+
+The log names the file in the line number: `Line 6 of 7001(MyMod).ini`.
+
+If a line has a mistake, the mod ignores only that line and names the line in the log.
+
+| Message | Meaning |
+|---|---|
+| `isn't UTF-8 text` | The file has an encoding that is not UTF-8. Save the file as UTF-8. |
+| `the game has no killer or cosmetic with this ID` | The section name is incorrect. |
+| `it isn't a killer's cosmetic` | The cosmetic belongs to a survivor. |
+| `the game has no such file` | The path is incorrect, or the pak is not loaded. |
+| `it isn't an Animation Montage` | The file is not an Animation Montage. For example, it is an Animation Sequence. |
+| `there is no such file in the folder MementoMoriAddons` | The sound bank is not in the folder, or the path does not start with `/Game/`. |
+| `it isn't a sound bank`, `it is cut off or broken` | The file is not a complete `.bnk` file. |
+| `it has bank version ..., the game needs 140` | The sound bank comes from a different version of Wwise. |
+| `sound(s) of the soundbank "..." stay silent` | The sounds have the **Stream** setting. |
+| `have a name of the game` | Your audio events have names of the game's audio events. See [Make a sound bank](#make-a-sound-bank). |
+| `has no "soundbank =" line that brings it` | The section has an audio event line, but the `soundbank` line is missing. |
+| `the soundbank of [...] can't be used` | The sound bank has a mistake. A different line of the log tells you which one. |
+| `the soundbank of [...] has no audio event with this name` | The name on the right side is incorrect. |
+| `the game has no audio event "...", is it spelled right?` | The name on the left side is not in [AUDIO_EVENTS.md](AUDIO_EVENTS.md). |
+| `is a sound of another killer`, `is in the sound bank of another killer` | The game does not load this sound with this killer. |
+| `isn't in a loaded sound bank` | The game has not loaded the sound bank with your audio event. The game's sound plays. |
+| `the game refuses the sound bank with it` | The sound bank has an error. Generate it again. The other sounds play. |
+| `has "_characterIndex" ... instead of ...` | See [Killers from a mod](#killers-from-a-mod). |
+
+## Limits
+
+- The game keeps the extra effects of the killer's own Memento Mori. For example, the Dredge's extra arms and the Cenobite's chains stay.
+- The sound lines work for killers, not for the cosmetics of survivors. But a killer section can replace all sounds in the match, also the sounds of survivors.
+
+## Credits
+
+- By Karasu.
+- [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu.
+- Licence: GPL-3.0. See `LICENSE.txt`. Whoever passes the mod on must also pass on its source.

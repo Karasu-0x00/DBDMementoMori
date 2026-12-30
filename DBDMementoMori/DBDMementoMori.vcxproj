@@ -147,6 +147,13 @@
     <ClCompile Include="..\CppSDK\SDK\DeadByDaylight_functions.cpp" />
     <ClCompile Include="..\CppSDK\SDK\Engine_functions.cpp" />
     <ClCompile Include="MementoMoriAddons.cpp" />
+    <ClCompile Include="AudioEvents.cpp" />
+    <ClCompile Include="GameApi.cpp" />
+    <ClCompile Include="Log.cpp" />
+    <ClCompile Include="Readme.cpp" />
+    <ClCompile Include="SoundBankMerger.cpp" />
+    <ClCompile Include="SoundBanks.cpp" />
+    <ClCompile Include="Text.cpp" />
     <ClCompile Include="GameThread.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="Utilities.cpp" />
@@ -155,6 +162,14 @@
     <ClInclude Include="GameThread.h" />
     <ClInclude Include="MementoMoriAddons.h" />
     <ClInclude Include="ProcessEventHook.h" />
+    <ClInclude Include="AudioEventList.h" />
+    <ClInclude Include="AudioEvents.h" />
+    <ClInclude Include="GameApi.h" />
+    <ClInclude Include="Log.h" />
+    <ClInclude Include="Readme.h" />
+    <ClInclude Include="SoundBankMerger.h" />
+    <ClInclude Include="SoundBanks.h" />
+    <ClInclude Include="Text.h" />
     <ClInclude Include="Utilities.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
