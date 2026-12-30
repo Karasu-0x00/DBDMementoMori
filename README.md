@@ -38,7 +38,7 @@ Start the game and kill a survivor as the Trapper.
 | `[Chuckles]` | a killer in any clothes, by `CharacterId` |
 | `[268435456]` | the same killer, by `CharacterIndex` |
 
-- Names from the menu, such as `Trapper`, don't work. All IDs are in the list below. Cosmetics are on the [guide's ID page](https://docs.bhvr.cc/dbdmementomori/find-an-id/).
+- Names from the menu, such as `Trapper`, don't work. All IDs are in the list below.
 - A cosmetic's section beats its killer's section. Of two worn cosmetics, the upper section wins.
 
 <details>
