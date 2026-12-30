@@ -7,8 +7,6 @@ An ASI mod for Dead by Daylight 6.7.2 that gives killers new Memento Mori animat
 - **Killers from mods work.** The mod reads the game's own character table.
 - **No game file is replaced.** It all happens while the game runs.
 
-**[Download](https://bhvr.cc/mods/dbdmementomori)** · **[Guide](https://docs.bhvr.cc)**, with a page that writes the lines for you
-
 ## Install
 
 You need Dead by Daylight 6.7.2 with an ASI loader that reads `DeadByDaylight\Binaries\ASI Mods`.
